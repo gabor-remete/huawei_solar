@@ -26,6 +26,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import CONF_ENABLE_PARAMETER_CONFIGURATION, DATA_DEVICE_DATAS
+from .scheduler import ModbusPriority
 from .types import (
     HuaweiSolarConfigEntry,
     HuaweiSolarDeviceData,
@@ -358,9 +359,10 @@ class HuaweiSolarSelectEntity(
 
     async def async_select_option(self, option: str) -> None:
         """Change the selected option."""
-        await self.device.set(
-            self.entity_description.register_name, self._to_enum(option)
-        )
+        async with self.coordinator.scheduler.acquire(ModbusPriority.NORMAL):
+            await self.device.set(
+                self.entity_description.register_name, self._to_enum(option)
+            )
         self._attr_current_option = option
 
         await self.coordinator.async_request_refresh()
@@ -465,10 +467,11 @@ class StorageModeSelectEntity(
 
     async def async_select_option(self, option: str) -> None:
         """Change the selected option."""
-        await self.device.set(
-            rn.STORAGE_WORKING_MODE_SETTINGS,
-            getattr(rv.StorageWorkingModesC, option.upper()),
-        )
+        async with self.coordinator.scheduler.acquire(ModbusPriority.NORMAL):
+            await self.device.set(
+                rn.STORAGE_WORKING_MODE_SETTINGS,
+                getattr(rv.StorageWorkingModesC, option.upper()),
+            )
         self._attr_current_option = option
 
         await self.coordinator.async_request_refresh()

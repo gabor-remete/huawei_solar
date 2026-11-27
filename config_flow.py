@@ -36,8 +36,12 @@ from homeassistant.const import (
     CONF_TYPE,
     CONF_USERNAME,
 )
+from homeassistant.core import callback
 import homeassistant.helpers.config_validation as cv
 from homeassistant.helpers.selector import (
+    NumberSelector,
+    NumberSelectorConfig,
+    NumberSelectorMode,
     SelectSelector,
     SelectSelectorConfig,
     SelectSelectorMode,
@@ -47,12 +51,21 @@ from homeassistant.helpers.selector import (
 from .const import (
     CONF_BAUDRATE,
     CONF_ENABLE_PARAMETER_CONFIGURATION,
+    CONF_ENERGY_STORAGE_UPDATE_INTERVAL,
+    CONF_INVERTER_UPDATE_INTERVAL,
+    CONF_POWER_METER_UPDATE_INTERVAL,
     CONF_SLAVE_IDS,
     DEFAULT_BAUDRATE,
+    DEFAULT_ENERGY_STORAGE_UPDATE_INTERVAL,
+    DEFAULT_INVERTER_UPDATE_INTERVAL,
     DEFAULT_PORT,
+    DEFAULT_POWER_METER_UPDATE_INTERVAL,
     DEFAULT_SERIAL_SLAVE_ID,
     DEFAULT_USERNAME,
     DOMAIN,
+    MAX_UPDATE_INTERVAL,
+    MIN_POWER_METER_UPDATE_INTERVAL,
+    MIN_UPDATE_INTERVAL,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -522,6 +535,14 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     VERSION = 1
     MINOR_VERSION = 2
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(
+        config_entry: config_entries.ConfigEntry,
+    ) -> HuaweiSolarOptionsFlow:
+        """Return the options flow handler for this config entry."""
+        return HuaweiSolarOptionsFlow()
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -1323,6 +1344,82 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._abort_if_unique_id_configured(updates=data)
 
         return self.async_create_entry(title=inverter_info["model_name"], data=data)
+
+
+class HuaweiSolarOptionsFlow(config_entries.OptionsFlow):
+    """Handle options flow for Huawei Solar polling intervals."""
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Configure polling intervals for SUN2000 power meter, inverter, and storage."""
+        if user_input is not None:
+            return self.async_create_entry(
+                title="",
+                data={
+                    CONF_POWER_METER_UPDATE_INTERVAL: int(
+                        user_input[CONF_POWER_METER_UPDATE_INTERVAL]
+                    ),
+                    CONF_INVERTER_UPDATE_INTERVAL: int(
+                        user_input[CONF_INVERTER_UPDATE_INTERVAL]
+                    ),
+                    CONF_ENERGY_STORAGE_UPDATE_INTERVAL: int(
+                        user_input[CONF_ENERGY_STORAGE_UPDATE_INTERVAL]
+                    ),
+                },
+            )
+
+        options = self.config_entry.options
+        schema = vol.Schema(
+            {
+                vol.Required(
+                    CONF_POWER_METER_UPDATE_INTERVAL,
+                    default=options.get(
+                        CONF_POWER_METER_UPDATE_INTERVAL,
+                        DEFAULT_POWER_METER_UPDATE_INTERVAL,
+                    ),
+                ): NumberSelector(
+                    NumberSelectorConfig(
+                        min=MIN_POWER_METER_UPDATE_INTERVAL,
+                        max=MAX_UPDATE_INTERVAL,
+                        step=1,
+                        unit_of_measurement="s",
+                        mode=NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Required(
+                    CONF_INVERTER_UPDATE_INTERVAL,
+                    default=options.get(
+                        CONF_INVERTER_UPDATE_INTERVAL,
+                        DEFAULT_INVERTER_UPDATE_INTERVAL,
+                    ),
+                ): NumberSelector(
+                    NumberSelectorConfig(
+                        min=MIN_UPDATE_INTERVAL,
+                        max=MAX_UPDATE_INTERVAL,
+                        step=1,
+                        unit_of_measurement="s",
+                        mode=NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Required(
+                    CONF_ENERGY_STORAGE_UPDATE_INTERVAL,
+                    default=options.get(
+                        CONF_ENERGY_STORAGE_UPDATE_INTERVAL,
+                        DEFAULT_ENERGY_STORAGE_UPDATE_INTERVAL,
+                    ),
+                ): NumberSelector(
+                    NumberSelectorConfig(
+                        min=MIN_UPDATE_INTERVAL,
+                        max=MAX_UPDATE_INTERVAL,
+                        step=1,
+                        unit_of_measurement="s",
+                        mode=NumberSelectorMode.BOX,
+                    )
+                ),
+            }
+        )
+        return self.async_show_form(step_id="init", data_schema=schema)
 
 
 class UnitIdsParseException(Exception):

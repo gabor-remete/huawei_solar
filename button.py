@@ -11,6 +11,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import CONF_ENABLE_PARAMETER_CONFIGURATION, DATA_DEVICE_DATAS
+from .scheduler import ModbusPriority, ModbusPriorityScheduler
 from .types import (
     HuaweiSolarConfigEntry,
     HuaweiSolarDeviceData,
@@ -45,6 +46,7 @@ async def async_setup_entry(
                 ucs.device,
                 ucs.connected_energy_storage,
                 ucs.configuration_update_coordinator,
+                ucs.scheduler,
             )
         )
 
@@ -63,28 +65,34 @@ class StopForcibleChargeButtonEntity(HuaweiSolarEntity, ButtonEntity):
         device: SUN2000Device,
         device_info: DeviceInfo,
         configuration_update_coordinator: HuaweiSolarUpdateCoordinator | None,
+        scheduler: ModbusPriorityScheduler,
     ) -> None:
         """Initialize the button entity."""
         self.device = device
         self._attr_device_info = device_info
         self._attr_unique_id = f"{device.serial_number}_stop_forcible_charge"
         self._configuration_update_coordinator = configuration_update_coordinator
+        self._scheduler = scheduler
 
     async def async_press(self) -> None:
         """Stop the forcible charge or discharge."""
-        await self.device.set(
-            rn.STORAGE_FORCIBLE_CHARGE_DISCHARGE_WRITE,
-            rv.StorageForcibleChargeDischarge.STOP,
-        )
-        await self.device.set(rn.STORAGE_FORCIBLE_DISCHARGE_POWER, 0)
-        await self.device.set(
-            rn.STORAGE_FORCED_CHARGING_AND_DISCHARGING_PERIOD,
-            0,
-        )
-        await self.device.set(
-            rn.STORAGE_FORCIBLE_CHARGE_DISCHARGE_SETTING_MODE,
-            rv.StorageForcibleChargeDischargeTargetMode.TIME,
-        )
+        async with self._scheduler.acquire(ModbusPriority.NORMAL):
+            await self.device.set(
+                rn.STORAGE_FORCIBLE_CHARGE_DISCHARGE_WRITE,
+                rv.StorageForcibleChargeDischarge.STOP,
+            )
+        async with self._scheduler.acquire(ModbusPriority.NORMAL):
+            await self.device.set(rn.STORAGE_FORCIBLE_DISCHARGE_POWER, 0)
+        async with self._scheduler.acquire(ModbusPriority.NORMAL):
+            await self.device.set(
+                rn.STORAGE_FORCED_CHARGING_AND_DISCHARGING_PERIOD,
+                0,
+            )
+        async with self._scheduler.acquire(ModbusPriority.NORMAL):
+            await self.device.set(
+                rn.STORAGE_FORCIBLE_CHARGE_DISCHARGE_SETTING_MODE,
+                rv.StorageForcibleChargeDischargeTargetMode.TIME,
+            )
 
         if self._configuration_update_coordinator:
             await self._configuration_update_coordinator.async_request_refresh()

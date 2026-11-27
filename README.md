@@ -108,7 +108,15 @@ the FusionSolar App. The default password is either `00000a` or `0000000a`. If n
 
 ## Inverter polling frequency
 
-The integration will poll the inverter for new values every 30 seconds. If you wish to receive fresh inverter data less (or more) frequently, you can disable the automatic refresh in the integration's system options (Enable polling for updates) and create your own automations with your desired polling frequency. If your installation contains a power meter and/or battery, then you need to create a separate data polling automation for these devices. This allows for fine grained control of which entities must be updated more quickly.
+By default, the integration polls the inverter, power meter, and energy storage every 30 seconds. For `SUN2000` inverters, you can adjust the **Power meter**, **Inverter**, and **Energy storage** update intervals directly in Home Assistant under **Settings → Devices & Services → Huawei Solar → Configure** (Options Flow):
+
+- **Power meter update interval**: `2–300` seconds (default `30`s, e.g. `5`s for near real-time grid power tracking)
+- **Inverter update interval**: `5–300` seconds (default `30`s)
+- **Energy storage update interval**: `5–300` seconds (default `30`s)
+
+All coordinators continue to share the **single Modbus connection**, coordinated by a connection-wide priority scheduler (`ModbusPriorityScheduler`): power meter polls run at `HIGH` priority and preempt multi-request inverter, battery, and configuration polls between individual Modbus requests (waiting only for the single currently in-flight request to finish), after which the paused poll resumes automatically. See [docs/POLLING_PRIORITY.md](docs/POLLING_PRIORITY.md) for the full architecture, completed Stage 1 details, and the planned Stage 2 roadmap for optimizer file transfers.
+
+If you still prefer manual control via automations, you can alternatively disable the automatic refresh in the integration's system options (*Enable polling for updates*) and trigger updates with `homeassistant.update_entity` (power meter updates triggered this way are also prioritized):
 
 ```yaml
 - alias: "Huawei Solar inverter data polling"

@@ -31,6 +31,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import CONF_ENABLE_PARAMETER_CONFIGURATION, DATA_DEVICE_DATAS
+from .scheduler import ModbusPriority
 from .types import (
     HuaweiSolarConfigEntry,
     HuaweiSolarDeviceData,
@@ -635,15 +636,17 @@ class HuaweiSolarNumberEntity(
 
         static_max_value = None
         if description.static_maximum_key:
-            static_max_value = (
-                await device.client.get(description.static_maximum_key)
-            ).value
+            async with coordinator.scheduler.acquire(ModbusPriority.NORMAL):
+                static_max_value = (
+                    await device.client.get(description.static_maximum_key)
+                ).value
 
         static_min_value = None
         if description.static_minimum_key:
-            static_min_value = (
-                await device.client.get(description.static_minimum_key)
-            ).value
+            async with coordinator.scheduler.acquire(ModbusPriority.NORMAL):
+                static_min_value = (
+                    await device.client.get(description.static_minimum_key)
+                ).value
 
         return cls(
             coordinator,
@@ -688,7 +691,11 @@ class HuaweiSolarNumberEntity(
 
     async def async_set_native_value(self, value: float) -> None:
         """Set a new value."""
-        if await self.device.set(self.entity_description.register_name, float(value)):
+        async with self.coordinator.scheduler.acquire(ModbusPriority.NORMAL):
+            updated = await self.device.set(
+                self.entity_description.register_name, float(value)
+            )
+        if updated:
             self._attr_native_value = float(value)
 
         await self.coordinator.async_request_refresh()

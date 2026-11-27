@@ -15,11 +15,25 @@ CONF_ENABLE_PARAMETER_CONFIGURATION = "enable_parameter_configuration"
 CONF_BAUDRATE = "baudrate"
 
 DATA_DEVICE_DATAS = "device_datas"
+DATA_SCHEDULER = "scheduler"
 DATA_UPDATE_COORDINATORS = "update_coordinators"
+
+CONF_POWER_METER_UPDATE_INTERVAL = "power_meter_update_interval"
+CONF_INVERTER_UPDATE_INTERVAL = "inverter_update_interval"
+CONF_ENERGY_STORAGE_UPDATE_INTERVAL = "energy_storage_update_interval"
+
+MIN_POWER_METER_UPDATE_INTERVAL = 2
+MIN_UPDATE_INTERVAL = 5
+MAX_UPDATE_INTERVAL = 300
 
 INVERTER_UPDATE_INTERVAL = timedelta(seconds=30)
 POWER_METER_UPDATE_INTERVAL = timedelta(seconds=30)
 ENERGY_STORAGE_UPDATE_INTERVAL = timedelta(seconds=30)
+DEFAULT_INVERTER_UPDATE_INTERVAL = int(INVERTER_UPDATE_INTERVAL.total_seconds())
+DEFAULT_POWER_METER_UPDATE_INTERVAL = int(POWER_METER_UPDATE_INTERVAL.total_seconds())
+DEFAULT_ENERGY_STORAGE_UPDATE_INTERVAL = int(
+    ENERGY_STORAGE_UPDATE_INTERVAL.total_seconds()
+)
 # configuration can only change when edited through FusionSolar web or app
 CONFIGURATION_UPDATE_INTERVAL = timedelta(minutes=15)
 # optimizer data is only refreshed every 5 minutes by the inverter.

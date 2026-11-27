@@ -24,6 +24,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import CONF_ENABLE_PARAMETER_CONFIGURATION, DATA_DEVICE_DATAS
+from .scheduler import ModbusPriority
 from .types import (
     HuaweiSolarConfigEntry,
     HuaweiSolarDeviceData,
@@ -312,14 +313,20 @@ class HuaweiSolarSwitchEntity(
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn the setting on."""
-        if await self.device.set(self.entity_description.register_name, True):
+        async with self.coordinator.scheduler.acquire(ModbusPriority.NORMAL):
+            updated = await self.device.set(self.entity_description.register_name, True)
+        if updated:
             self._attr_is_on = True
 
         await self.coordinator.async_request_refresh()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn the setting off."""
-        if await self.device.set(self.entity_description.register_name, False):
+        async with self.coordinator.scheduler.acquire(ModbusPriority.NORMAL):
+            updated = await self.device.set(
+                self.entity_description.register_name, False
+            )
+        if updated:
             self._attr_is_on = False
 
         await self.coordinator.async_request_refresh()
@@ -397,14 +404,18 @@ class HuaweiSolarOnOffSwitchEntity(
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn the setting on."""
         async with self._change_lock:
-            await self.device.set(rn.STARTUP, 0)
+            async with self.coordinator.scheduler.acquire(ModbusPriority.NORMAL):
+                await self.device.set(rn.STARTUP, 0)
 
             # Turning on can take up to 5 minutes... We'll poll every 15 seconds
             for _ in range(
                 self.MAX_STATUS_CHANGE_TIME_SECONDS // self.POLL_FREQUENCY_SECONDS
             ):
                 await asyncio.sleep(self.POLL_FREQUENCY_SECONDS)
-                device_status = (await self.device.client.get(rn.DEVICE_STATUS)).value
+                async with self.coordinator.scheduler.acquire(ModbusPriority.NORMAL):
+                    device_status = (
+                        await self.device.client.get(rn.DEVICE_STATUS)
+                    ).value
                 if not self._is_off(device_status):
                     self._attr_is_on = True
                     break
@@ -414,14 +425,18 @@ class HuaweiSolarOnOffSwitchEntity(
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn the setting off."""
         async with self._change_lock:
-            await self.device.set(rn.SHUTDOWN, 0)
+            async with self.coordinator.scheduler.acquire(ModbusPriority.NORMAL):
+                await self.device.set(rn.SHUTDOWN, 0)
 
             # Turning on can take up to 5 minutes... We'll poll every 15 seconds
             for _ in range(
                 self.MAX_STATUS_CHANGE_TIME_SECONDS // self.POLL_FREQUENCY_SECONDS
             ):
                 await asyncio.sleep(self.POLL_FREQUENCY_SECONDS)
-                device_status = (await self.device.client.get(rn.DEVICE_STATUS)).value
+                async with self.coordinator.scheduler.acquire(ModbusPriority.NORMAL):
+                    device_status = (
+                        await self.device.client.get(rn.DEVICE_STATUS)
+                    ).value
                 if self._is_off(device_status):
                     self._attr_is_on = False
                     break

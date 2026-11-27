@@ -9,6 +9,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.helpers.device_registry import ChildDeviceInfo, DeviceInfo
 from homeassistant.helpers.entity import Entity, EntityDescription
 
+from .scheduler import ModbusPriorityScheduler
 from .update_coordinator import (
     HuaweiSolarOptimizerUpdateCoordinator,
     HuaweiSolarUpdateCoordinator,
@@ -24,6 +25,7 @@ class HuaweiSolarDeviceData:
     device_info: DeviceInfo | ChildDeviceInfo
     update_coordinator: HuaweiSolarUpdateCoordinator
     configuration_update_coordinator: HuaweiSolarUpdateCoordinator | None
+    scheduler: ModbusPriorityScheduler
 
 
 @dataclass
@@ -50,6 +52,7 @@ class HuaweiSolarData(TypedDict):
     """Data for each Huawei Solar config entry."""
 
     device_datas: list[HuaweiSolarDeviceData]
+    scheduler: ModbusPriorityScheduler
 
 
 class HuaweiSolarEntity(Entity):

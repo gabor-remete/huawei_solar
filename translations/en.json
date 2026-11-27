@@ -105,6 +105,24 @@
             }
         }
     },
+    "options": {
+        "step": {
+            "init": {
+                "title": "Polling intervals",
+                "description": "Configure how often SUN2000 devices are polled over Modbus. Power meter polls have higher priority and preempt between individual requests of multi-request inverter and battery polls.",
+                "data": {
+                    "power_meter_update_interval": "Power meter update interval",
+                    "inverter_update_interval": "Inverter update interval",
+                    "energy_storage_update_interval": "Energy storage update interval"
+                },
+                "data_description": {
+                    "power_meter_update_interval": "Seconds between prioritized power meter polls (2-300s, e.g. 5s).",
+                    "inverter_update_interval": "Seconds between inverter polls (5-300s, default 30s).",
+                    "energy_storage_update_interval": "Seconds between battery / energy storage polls (5-300s, default 30s)."
+                }
+            }
+        }
+    },
     "device": {
         "battery_1": {
             "name": "Battery 1"

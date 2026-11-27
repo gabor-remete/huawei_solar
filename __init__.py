@@ -1,6 +1,6 @@
 """The Huawei Solar integration."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 import logging
 
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
@@ -43,17 +43,23 @@ from tmodbus.exceptions import IllegalFunctionError
 from .const import (
     CONF_BAUDRATE,
     CONF_ENABLE_PARAMETER_CONFIGURATION,
+    CONF_ENERGY_STORAGE_UPDATE_INTERVAL,
+    CONF_INVERTER_UPDATE_INTERVAL,
+    CONF_POWER_METER_UPDATE_INTERVAL,
     CONF_SLAVE_IDS,
     CONFIGURATION_UPDATE_INTERVAL,
     DATA_DEVICE_DATAS,
+    DATA_SCHEDULER,
     DEFAULT_BAUDRATE,
+    DEFAULT_ENERGY_STORAGE_UPDATE_INTERVAL,
+    DEFAULT_INVERTER_UPDATE_INTERVAL,
+    DEFAULT_POWER_METER_UPDATE_INTERVAL,
     DOMAIN,
-    ENERGY_STORAGE_UPDATE_INTERVAL,
     INVERTER_UPDATE_INTERVAL,
     OPTIMIZER_UPDATE_INTERVAL,
-    POWER_METER_UPDATE_INTERVAL,
     SUB_DEVICE_RETRY_INTERVAL,
 )
+from .scheduler import ModbusPriority, ModbusPriorityScheduler
 from .services import async_setup_services
 from .types import (
     HuaweiSolarConfigEntry,
@@ -221,10 +227,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: HuaweiSolarConfigEntry) 
                 except InvalidCredentials as err:
                     raise ConfigEntryAuthFailed from err
 
+        scheduler = ModbusPriorityScheduler()
+
         primary_device_data = await _setup_device_data(
             hass,
             entry,
             primary_device,
+            scheduler=scheduler,
         )
 
         device_datas: list[HuaweiSolarDeviceData] = [primary_device_data]
@@ -279,6 +288,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HuaweiSolarConfigEntry) 
                 hass,
                 entry,
                 sub_device,
+                scheduler=scheduler,
                 parent_device_id=parent_device_id,
                 via_device_id=primary_device_data.ha_device_id
                 if parent_device_id is None
@@ -289,11 +299,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: HuaweiSolarConfigEntry) 
 
         entry.runtime_data = {
             DATA_DEVICE_DATAS: device_datas,
+            DATA_SCHEDULER: scheduler,
         }
 
         if skipped_unit_ids:
             _async_track_skipped_sub_devices(
-                hass, entry, primary_device, skipped_unit_ids
+                hass, entry, primary_device, skipped_unit_ids, scheduler
             )
     except ConnectionInterruptedException as err:
         if primary_device is not None:
@@ -359,8 +370,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: HuaweiSolarConfigEntry) 
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     await async_setup_services(hass, entry)
+    entry.async_on_unload(entry.add_update_listener(_async_options_updated))
 
     return True
+
+
+async def _async_options_updated(
+    hass: HomeAssistant, entry: HuaweiSolarConfigEntry
+) -> None:
+    """Reload the integration when options are updated."""
+    await hass.config_entries.async_reload(entry.entry_id)
 
 
 @callback
@@ -369,13 +388,15 @@ def _async_track_skipped_sub_devices(
     entry: HuaweiSolarConfigEntry,
     primary_device: HuaweiSolarDevice,
     unit_ids: list[int],
+    scheduler: ModbusPriorityScheduler,
 ) -> None:
     """Reload the config entry once a skipped sub-device responds again."""
 
     async def _async_check_skipped_sub_devices(_now: datetime) -> None:
         for unit_id in unit_ids:
             try:
-                await create_sub_device_instance(primary_device, unit_id)
+                async with scheduler.acquire(ModbusPriority.LOW):
+                    await create_sub_device_instance(primary_device, unit_id)
             except (HuaweiSolarException, TimeoutError) as err:
                 _LOGGER.debug(
                     "Device at unit_id %s still does not respond: %r", unit_id, err
@@ -460,9 +481,26 @@ async def _setup_inverter_device_data(
     entry: ConfigEntry,
     device: SUN2000Device,
     *,
+    scheduler: ModbusPriorityScheduler,
     via_device_id: str | None = None,
 ) -> HuaweiSolarInverterData:
     device_registry = dr.async_get(hass)
+
+    inverter_update_interval = timedelta(
+        seconds=entry.options.get(
+            CONF_INVERTER_UPDATE_INTERVAL, DEFAULT_INVERTER_UPDATE_INTERVAL
+        )
+    )
+    power_meter_update_interval = timedelta(
+        seconds=entry.options.get(
+            CONF_POWER_METER_UPDATE_INTERVAL, DEFAULT_POWER_METER_UPDATE_INTERVAL
+        )
+    )
+    energy_storage_update_interval = timedelta(
+        seconds=entry.options.get(
+            CONF_ENERGY_STORAGE_UPDATE_INTERVAL, DEFAULT_ENERGY_STORAGE_UPDATE_INTERVAL
+        )
+    )
 
     inverter_device_info = DeviceInfo(
         identifiers={(DOMAIN, device.serial_number)},
@@ -490,7 +528,9 @@ async def _setup_inverter_device_data(
         _LOGGER,
         device=device,
         name=f"{device.serial_number}_data_update_coordinator",
-        update_interval=INVERTER_UPDATE_INTERVAL,
+        update_interval=inverter_update_interval,
+        scheduler=scheduler,
+        priority=ModbusPriority.NORMAL,
     )
 
     # Add power meter device if a power meter is detected
@@ -507,7 +547,9 @@ async def _setup_inverter_device_data(
             _LOGGER,
             device=device,
             name=f"{device.serial_number}_power_meter_data_update_coordinator",
-            update_interval=POWER_METER_UPDATE_INTERVAL,
+            update_interval=power_meter_update_interval,
+            scheduler=scheduler,
+            priority=ModbusPriority.HIGH,
         )
     else:
         power_meter_device_info = None
@@ -530,7 +572,9 @@ async def _setup_inverter_device_data(
             _LOGGER,
             device=device,
             name=f"{device.serial_number}_battery_data_update_coordinator",
-            update_interval=ENERGY_STORAGE_UPDATE_INTERVAL,
+            update_interval=energy_storage_update_interval,
+            scheduler=scheduler,
+            priority=ModbusPriority.NORMAL,
         )
     else:
         battery_device_info = None
@@ -592,6 +636,8 @@ async def _setup_inverter_device_data(
                 device,
                 optimizers_device_infos,
                 OPTIMIZER_UPDATE_INTERVAL,
+                scheduler=scheduler,
+                priority=ModbusPriority.LOW,
             )
         except ConfigEntryNotReady:
             raise
@@ -635,6 +681,8 @@ async def _setup_inverter_device_data(
             device=device,
             name=f"{device.serial_number}_config_data_update_coordinator",
             update_interval=CONFIGURATION_UPDATE_INTERVAL,
+            scheduler=scheduler,
+            priority=ModbusPriority.LOW,
         )
     else:
         configuration_update_coordinator = None
@@ -653,6 +701,7 @@ async def _setup_inverter_device_data(
         battery_1=battery_1_device_info,
         battery_2=battery_2_device_info,
         configuration_update_coordinator=configuration_update_coordinator,
+        scheduler=scheduler,
     )
 
 
@@ -672,13 +721,14 @@ async def _setup_device_data(
     entry: ConfigEntry,
     device: HuaweiSolarDevice,
     *,
+    scheduler: ModbusPriorityScheduler,
     parent_device_id: str | None = None,
     via_device_id: str | None = None,
 ) -> HuaweiSolarDeviceData:
     """Create the correct DeviceInfo-objects, which can be used to correctly assign to entities in this integration."""
     if isinstance(device, SUN2000Device):
         return await _setup_inverter_device_data(
-            hass, entry, device, via_device_id=via_device_id
+            hass, entry, device, scheduler=scheduler, via_device_id=via_device_id
         )
 
     device_registry = dr.async_get(hass)
@@ -730,6 +780,8 @@ async def _setup_device_data(
         device=device,
         name=f"{device.serial_number}_data_update_coordinator",
         update_interval=INVERTER_UPDATE_INTERVAL,
+        scheduler=scheduler,
+        priority=ModbusPriority.NORMAL,
     )
 
     if entry.data.get(CONF_ENABLE_PARAMETER_CONFIGURATION, False):
@@ -739,6 +791,8 @@ async def _setup_device_data(
             device=device,
             name=f"{device.serial_number}_config_data_update_coordinator",
             update_interval=CONFIGURATION_UPDATE_INTERVAL,
+            scheduler=scheduler,
+            priority=ModbusPriority.LOW,
         )
     else:
         configuration_update_coordinator = None
@@ -749,4 +803,5 @@ async def _setup_device_data(
         device_info=device_info,
         update_coordinator=update_coordinator,
         configuration_update_coordinator=configuration_update_coordinator,
+        scheduler=scheduler,
     )

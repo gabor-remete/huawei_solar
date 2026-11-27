@@ -23,6 +23,12 @@ from homeassistant.helpers.debounce import Debouncer
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
+from .scheduler import (
+    ModbusPriority,
+    ModbusPriorityScheduler,
+    split_register_chunks,
+)
+
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -32,6 +38,8 @@ class HuaweiSolarUpdateCoordinator(
     """A specialised DataUpdateCoordinator for Huawei Solar entities."""
 
     device: HuaweiSolarDevice
+    scheduler: ModbusPriorityScheduler
+    priority: ModbusPriority
 
     def __init__(
         self,
@@ -43,6 +51,8 @@ class HuaweiSolarUpdateCoordinator(
         update_method: Callable[[], Awaitable[dict[RegisterName, Result[Any]]]]
         | None = None,
         request_refresh_debouncer: Debouncer | None = None,
+        scheduler: ModbusPriorityScheduler | None = None,
+        priority: ModbusPriority = ModbusPriority.NORMAL,
     ) -> None:
         """Create a HuaweiSolarUpdateCoordinator."""
         super().__init__(
@@ -54,13 +64,25 @@ class HuaweiSolarUpdateCoordinator(
             request_refresh_debouncer=request_refresh_debouncer,
         )
         self.device = device
+        self.scheduler = scheduler or ModbusPriorityScheduler()
+        self.priority = priority
 
     async def _async_update_data(self) -> dict[RegisterName, Result[Any]]:
         register_names_set = set(
             chain.from_iterable(ctx["register_names"] for ctx in self.async_contexts())
         )
+        if not register_names_set:
+            return {}
+
+        chunks = split_register_chunks(register_names_set)
+        results: dict[RegisterName, Result[Any]] = {}
         try:
-            return await self.device.batch_update(list(register_names_set))
+            async with self.scheduler.hold(self.priority) as lease:
+                for idx, chunk in enumerate(chunks):
+                    if idx > 0:
+                        await lease.yield_if_higher_priority()
+                    results.update(await self.device.batch_update(chunk))
+            return results
         except TimeoutError as err:
             raise UpdateFailed(
                 f"Timeout communicating with {self.device.serial_number}: "
@@ -103,6 +125,9 @@ class HuaweiSolarOptimizerUpdateCoordinator(
 ):
     """A specialised DataUpdateCoordinator for Huawei Solar optimizers."""
 
+    scheduler: ModbusPriorityScheduler
+    priority: ModbusPriority
+
     def __init__(
         self,
         hass: HomeAssistant,
@@ -112,6 +137,8 @@ class HuaweiSolarOptimizerUpdateCoordinator(
         name: str,
         update_interval: timedelta | None = None,
         request_refresh_debouncer: Debouncer | None = None,
+        scheduler: ModbusPriorityScheduler | None = None,
+        priority: ModbusPriority = ModbusPriority.LOW,
     ) -> None:
         """Create a HuaweiSolarRegisterUpdateCoordinator."""
         super().__init__(
@@ -123,11 +150,14 @@ class HuaweiSolarOptimizerUpdateCoordinator(
         )
         self.device = device
         self.optimizer_device_infos = optimizer_device_infos
+        self.scheduler = scheduler or ModbusPriorityScheduler()
+        self.priority = priority
 
     async def _async_update_data(self) -> dict[int, OptimizerRealTimeData]:
         """Retrieve the latest values from the optimizers."""
         try:
-            return await self.device.get_latest_optimizer_history_data()
+            async with self.scheduler.acquire(self.priority):
+                return await self.device.get_latest_optimizer_history_data()
         except TimeoutError as err:
             raise UpdateFailed(
                 f"Timeout communicating with {self.device.serial_number} optimizers: "
@@ -162,6 +192,9 @@ async def create_optimizer_update_coordinator(
     device: SUN2000Device,
     optimizer_device_infos: dict[int, DeviceInfo],
     update_interval: timedelta | None,
+    *,
+    scheduler: ModbusPriorityScheduler | None = None,
+    priority: ModbusPriority = ModbusPriority.LOW,
 ) -> HuaweiSolarOptimizerUpdateCoordinator:
     """Create and refresh entities of an HuaweiSolarOptimizerUpdateCoordinator."""
 
@@ -172,6 +205,8 @@ async def create_optimizer_update_coordinator(
         optimizer_device_infos=optimizer_device_infos,
         name=f"{device.serial_number}_optimizer_data_update_coordinator",
         update_interval=update_interval,
+        scheduler=scheduler,
+        priority=priority,
     )
 
     await coordinator.async_refresh()

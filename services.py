@@ -49,6 +49,7 @@ from .const import (
     SERVICE_SET_ZERO_POWER_GRID_CONNECTION,
     SERVICE_STOP_FORCIBLE_CHARGE,
 )
+from .scheduler import ModbusPriority
 from .types import (
     HuaweiSolarConfigEntry,
     HuaweiSolarDeviceData,
@@ -337,13 +338,24 @@ def _parse_time(value: str) -> int:
     return minutes_since_midnight
 
 
+async def _scheduled_set(
+    dd: HuaweiSolarDeviceData,
+    register_name: RegisterName,
+    value: Any,
+) -> bool:
+    """Write a single register through the entry's shared Modbus priority scheduler."""
+    async with dd.scheduler.acquire(ModbusPriority.NORMAL):
+        return await dd.device.set(register_name, value)
+
+
 async def _validate_power_value(
     power: Any, dd: HuaweiSolarDeviceData, max_value_key: rn.RegisterName
 ) -> int:
     # this already checked by voluptuous:
     assert isinstance(power, int)
 
-    maximum_active_power = (await dd.device.get(max_value_key)).value
+    async with dd.scheduler.acquire(ModbusPriority.NORMAL):
+        maximum_active_power = (await dd.device.get(max_value_key)).value
 
     if not power <= maximum_active_power:
         raise ValueError(f"Power cannot be more than {maximum_active_power}W")
@@ -416,16 +428,19 @@ async def forcible_charge(service_call: ServiceCall) -> None:
     if duration > 1440:
         raise ValueError("Maximum duration is 1440 minutes")
 
-    await dd.device.set(rn.STORAGE_FORCIBLE_CHARGE_POWER, power)
-    await dd.device.set(
+    await _scheduled_set(dd, rn.STORAGE_FORCIBLE_CHARGE_POWER, power)
+    await _scheduled_set(
+        dd,
         rn.STORAGE_FORCED_CHARGING_AND_DISCHARGING_PERIOD,
         duration,
     )
-    await dd.device.set(
+    await _scheduled_set(
+        dd,
         rn.STORAGE_FORCIBLE_CHARGE_DISCHARGE_SETTING_MODE,
         rv.StorageForcibleChargeDischargeTargetMode.TIME,
     )
-    await dd.device.set(
+    await _scheduled_set(
+        dd,
         rn.STORAGE_FORCIBLE_CHARGE_DISCHARGE_WRITE,
         rv.StorageForcibleChargeDischarge.CHARGE,
     )
@@ -447,16 +462,19 @@ async def forcible_discharge(service_call: ServiceCall) -> None:
     if duration > 1440:
         raise ValueError("Maximum duration is 1440 minutes")
 
-    await dd.device.set(rn.STORAGE_FORCIBLE_DISCHARGE_POWER, power)
-    await dd.device.set(
+    await _scheduled_set(dd, rn.STORAGE_FORCIBLE_DISCHARGE_POWER, power)
+    await _scheduled_set(
+        dd,
         rn.STORAGE_FORCED_CHARGING_AND_DISCHARGING_PERIOD,
         duration,
     )
-    await dd.device.set(
+    await _scheduled_set(
+        dd,
         rn.STORAGE_FORCIBLE_CHARGE_DISCHARGE_SETTING_MODE,
         rv.StorageForcibleChargeDischargeTargetMode.TIME,
     )
-    await dd.device.set(
+    await _scheduled_set(
+        dd,
         rn.STORAGE_FORCIBLE_CHARGE_DISCHARGE_WRITE,
         rv.StorageForcibleChargeDischarge.DISCHARGE,
     )
@@ -471,13 +489,15 @@ async def forcible_charge_soc(service_call: ServiceCall) -> None:
         service_call.data[DATA_POWER], dd, rn.STORAGE_MAXIMUM_CHARGE_POWER
     )
 
-    await dd.device.set(rn.STORAGE_FORCIBLE_CHARGE_POWER, power)
-    await dd.device.set(rn.STORAGE_FORCIBLE_CHARGE_DISCHARGE_SOC, target_soc)
-    await dd.device.set(
+    await _scheduled_set(dd, rn.STORAGE_FORCIBLE_CHARGE_POWER, power)
+    await _scheduled_set(dd, rn.STORAGE_FORCIBLE_CHARGE_DISCHARGE_SOC, target_soc)
+    await _scheduled_set(
+        dd,
         rn.STORAGE_FORCIBLE_CHARGE_DISCHARGE_SETTING_MODE,
         rv.StorageForcibleChargeDischargeTargetMode.SOC,
     )
-    await dd.device.set(
+    await _scheduled_set(
+        dd,
         rn.STORAGE_FORCIBLE_CHARGE_DISCHARGE_WRITE,
         rv.StorageForcibleChargeDischarge.CHARGE,
     )
@@ -492,13 +512,15 @@ async def forcible_discharge_soc(service_call: ServiceCall) -> None:
         service_call.data[DATA_POWER], dd, rn.STORAGE_MAXIMUM_DISCHARGE_POWER
     )
 
-    await dd.device.set(rn.STORAGE_FORCIBLE_DISCHARGE_POWER, power)
-    await dd.device.set(rn.STORAGE_FORCIBLE_CHARGE_DISCHARGE_SOC, target_soc)
-    await dd.device.set(
+    await _scheduled_set(dd, rn.STORAGE_FORCIBLE_DISCHARGE_POWER, power)
+    await _scheduled_set(dd, rn.STORAGE_FORCIBLE_CHARGE_DISCHARGE_SOC, target_soc)
+    await _scheduled_set(
+        dd,
         rn.STORAGE_FORCIBLE_CHARGE_DISCHARGE_SETTING_MODE,
         rv.StorageForcibleChargeDischargeTargetMode.SOC,
     )
-    await dd.device.set(
+    await _scheduled_set(
+        dd,
         rn.STORAGE_FORCIBLE_CHARGE_DISCHARGE_WRITE,
         rv.StorageForcibleChargeDischarge.DISCHARGE,
     )
@@ -508,16 +530,19 @@ async def forcible_discharge_soc(service_call: ServiceCall) -> None:
 async def stop_forcible_charge(service_call: ServiceCall) -> None:
     """Stop a forcible charge or discharge."""
     dd = get_battery_device_data(service_call)
-    await dd.device.set(
+    await _scheduled_set(
+        dd,
         rn.STORAGE_FORCIBLE_CHARGE_DISCHARGE_WRITE,
         rv.StorageForcibleChargeDischarge.STOP,
     )
-    await dd.device.set(rn.STORAGE_FORCIBLE_DISCHARGE_POWER, 0)
-    await dd.device.set(
+    await _scheduled_set(dd, rn.STORAGE_FORCIBLE_DISCHARGE_POWER, 0)
+    await _scheduled_set(
+        dd,
         rn.STORAGE_FORCED_CHARGING_AND_DISCHARGING_PERIOD,
         0,
     )
-    await dd.device.set(
+    await _scheduled_set(
+        dd,
         rn.STORAGE_FORCIBLE_CHARGE_DISCHARGE_SETTING_MODE,
         rv.StorageForcibleChargeDischargeTargetMode.TIME,
     )
@@ -563,12 +588,16 @@ async def reset_maximum_feed_grid_power(
     """Set Active Power Control to 'Unlimited'."""
     dd = _get_power_control_device_data(manager_type, service_call)
 
-    await dd.device.set(
+    await _scheduled_set(
+        dd,
         POWER_CONTROL_REGISTERS[manager_type]["MODE_REGISTER"],
         rv.ActivePowerControlMode.UNLIMITED,
     )
-    await dd.device.set(POWER_CONTROL_REGISTERS[manager_type]["POWER_WATT_REGISTER"], 0)
-    await dd.device.set(
+    await _scheduled_set(
+        dd, POWER_CONTROL_REGISTERS[manager_type]["POWER_WATT_REGISTER"], 0
+    )
+    await _scheduled_set(
+        dd,
         POWER_CONTROL_REGISTERS[manager_type]["POWER_PERCENT_REGISTER"],
         0,
     )
@@ -580,12 +609,14 @@ async def reset_maximum_feed_grid_power(
 async def set_di_active_power_scheduling(service_call: ServiceCall) -> None:
     """Set Active Power Control to 'DI active scheduling'."""
     dd = get_inverter_data(service_call)
-    await dd.device.set(
+    await _scheduled_set(
+        dd,
         rn.ACTIVE_POWER_CONTROL_MODE,
         rv.ActivePowerControlMode.DI_ACTIVE_SCHEDULING,
     )
-    await dd.device.set(rn.MAXIMUM_FEED_GRID_POWER_WATT, 0)
-    await dd.device.set(
+    await _scheduled_set(dd, rn.MAXIMUM_FEED_GRID_POWER_WATT, 0)
+    await _scheduled_set(
+        dd,
         rn.MAXIMUM_FEED_GRID_POWER_PERCENT,
         0,
     )
@@ -599,12 +630,16 @@ async def set_zero_power_grid_connection(
 ) -> None:
     """Set Active Power Control to 'Zero-Power Grid Connection'."""
     dd = _get_power_control_device_data(manager_type, service_call)
-    await dd.device.set(
+    await _scheduled_set(
+        dd,
         POWER_CONTROL_REGISTERS[manager_type]["MODE_REGISTER"],
         rv.ActivePowerControlMode.ZERO_POWER_GRID_CONNECTION,
     )
-    await dd.device.set(POWER_CONTROL_REGISTERS[manager_type]["POWER_WATT_REGISTER"], 0)
-    await dd.device.set(
+    await _scheduled_set(
+        dd, POWER_CONTROL_REGISTERS[manager_type]["POWER_WATT_REGISTER"], 0
+    )
+    await _scheduled_set(
+        dd,
         POWER_CONTROL_REGISTERS[manager_type]["POWER_PERCENT_REGISTER"],
         0,
     )
@@ -625,10 +660,11 @@ async def set_maximum_feed_grid_power(
     else:
         power = await _validate_power_value(service_call.data[DATA_POWER], dd, rn.P_MAX)
 
-    await dd.device.set(
-        POWER_CONTROL_REGISTERS[manager_type]["POWER_WATT_REGISTER"], power
+    await _scheduled_set(
+        dd, POWER_CONTROL_REGISTERS[manager_type]["POWER_WATT_REGISTER"], power
     )
-    await dd.device.set(
+    await _scheduled_set(
+        dd,
         POWER_CONTROL_REGISTERS[manager_type]["MODE_REGISTER"],
         rv.ActivePowerControlMode.POWER_LIMITED_GRID_CONNECTION_WATT,
     )
@@ -644,11 +680,13 @@ async def set_maximum_feed_grid_power_percentage(
     dd = _get_power_control_device_data(manager_type, service_call)
     power_percentage = service_call.data[DATA_POWER_PERCENTAGE]
 
-    await dd.device.set(
+    await _scheduled_set(
+        dd,
         POWER_CONTROL_REGISTERS[manager_type]["POWER_PERCENT_REGISTER"],
         power_percentage,
     )
-    await dd.device.set(
+    await _scheduled_set(
+        dd,
         POWER_CONTROL_REGISTERS[manager_type]["MODE_REGISTER"],
         rv.ActivePowerControlMode.POWER_LIMITED_GRID_CONNECTION_PERCENT,
     )
@@ -670,7 +708,8 @@ async def set_battery_tou_periods(
             raise ValueError(
                 f"Invalid periods: validation failed for '{service_call.data[DATA_PERIODS]}' as LUNA2000 TOU periods"
             )
-        await dd.device.set(
+        await _scheduled_set(
+            dd,
             rn.STORAGE_HUAWEI_LUNA2000_TIME_OF_USE_CHARGING_AND_DISCHARGING_PERIODS,
             _parse_huawei_luna2000_periods(service_call.data[DATA_PERIODS]),
         )
@@ -679,7 +718,8 @@ async def set_battery_tou_periods(
             raise ValueError(
                 f"Invalid periods: validation failed for '{service_call.data[DATA_PERIODS]}' as LG RESU TOU periods"
             )
-        await dd.device.set(
+        await _scheduled_set(
+            dd,
             rn.STORAGE_LG_RESU_TIME_OF_USE_PRICE_PERIODS,
             _parse_lg_resu_periods(service_call.data[DATA_PERIODS]),
         )
@@ -698,7 +738,8 @@ async def set_emma_tou_periods(
         raise ValueError(
             f"Invalid periods: validation failed for '{service_call.data[DATA_PERIODS]}' as TOU periods"
         )
-    await dd.device.set(
+    await _scheduled_set(
+        dd,
         rn.EMMA_TOU_PERIODS,
         _parse_huawei_luna2000_periods(service_call.data[DATA_PERIODS]),
     )
@@ -735,7 +776,8 @@ async def set_capacity_control_periods(service_call: ServiceCall) -> None:
             f"Invalid periods: could not validate '{service_call.data[DATA_PERIODS]}' as capacity control periods"
         )
 
-    await dd.device.set(
+    await _scheduled_set(
+        dd,
         rn.STORAGE_CAPACITY_CONTROL_PERIODS,
         _parse_capacity_control_periods(service_call.data[DATA_PERIODS]),
     )
@@ -755,7 +797,8 @@ async def set_emma_capacity_control_periods(service_call: ServiceCall) -> None:
             f"Invalid periods: could not validate '{service_call.data[DATA_PERIODS]}' as capacity control periods"
         )
 
-    await dd.device.set(
+    await _scheduled_set(
+        dd,
         rn.EMMA_CAPACITY_CONTROL_PERIODS,
         _parse_capacity_control_periods(service_call.data[DATA_PERIODS]),
     )
@@ -788,7 +831,8 @@ async def set_fixed_charge_periods(service_call: ServiceCall) -> None:
             f"Invalid periods: could not validate '{service_call.data[DATA_PERIODS]}' as fixed charging periods"
         )
 
-    await dd.device.set(
+    await _scheduled_set(
+        dd,
         rn.STORAGE_FIXED_CHARGING_AND_DISCHARGING_PERIODS,
         _parse_fixed_charge_periods(service_call.data[DATA_PERIODS]),
     )
