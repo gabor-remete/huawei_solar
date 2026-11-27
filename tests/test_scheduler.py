@@ -359,3 +359,54 @@ def test_split_register_chunks_empty_and_deduplication() -> None:
         [rn.POWER_METER_ACTIVE_POWER, rn.POWER_METER_ACTIVE_POWER]
     )
     assert chunks == [[rn.POWER_METER_ACTIVE_POWER]]
+
+
+@pytest.mark.asyncio
+async def test_yield_if_higher_priority_return_value_and_max_waiter_priority() -> None:
+    """yield_if_higher_priority returns whether it yielded and honors max_waiter_priority."""
+    scheduler = ModbusPriorityScheduler()
+    events: list[str] = []
+    normal_waiter_queued = asyncio.Event()
+    high_waiter_queued = asyncio.Event()
+
+    async def low_worker() -> None:
+        async with scheduler.hold(ModbusPriority.LOW) as lease:
+            # No waiters queued -> False
+            assert await lease.yield_if_higher_priority() is False
+
+            normal_waiter_queued.set()
+            await asyncio.sleep(0)
+            # Only a NORMAL waiter is queued; filtering to HIGH must NOT yield
+            assert (
+                await lease.yield_if_higher_priority(
+                    max_waiter_priority=ModbusPriority.HIGH
+                )
+                is False
+            )
+            events.append("low_before_high")
+
+            high_waiter_queued.set()
+            await asyncio.sleep(0)
+            # Now a HIGH waiter is queued -> yields and returns True
+            assert (
+                await lease.yield_if_higher_priority(
+                    max_waiter_priority=ModbusPriority.HIGH
+                )
+                is True
+            )
+            events.append("low_after_high")
+
+    async def normal_worker() -> None:
+        await normal_waiter_queued.wait()
+        async with scheduler.acquire(ModbusPriority.NORMAL):
+            events.append("normal")
+
+    async def high_worker() -> None:
+        await high_waiter_queued.wait()
+        async with scheduler.acquire(ModbusPriority.HIGH):
+            events.append("high")
+
+    await asyncio.gather(low_worker(), normal_worker(), high_worker())
+
+    assert events == ["low_before_high", "high", "low_after_high", "normal"]
+    assert not scheduler.locked

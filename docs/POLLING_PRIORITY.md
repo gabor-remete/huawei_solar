@@ -49,30 +49,69 @@ Stage 1 resolves contention across all register-based polls and interactive writ
 
 ---
 
-## Stage 2 (Planned) — Option C: Preempting Optimizer File Downloads & Extended Scope
+## Stage 2 (Completed) — Option C: Preempting Optimizer File Downloads & Extended Scope
 
 The goal of Stage 2 is to achieve **strict 5-second power meter polling even during daytime multi-frame optimizer file transfers**, conditional on hardware verification.
 
-### Step 1: Daytime Hardware Interleave Test
-During daytime PV production (when optimizers are online and `OptimizerRealTimeDataFile` spans multiple frames), temporarily pause the Huawei Solar integration in Home Assistant (so only one TCP connection is open) and run:
+### Step 1: Daytime Hardware Interleave Test (Passed)
+Verified on live `SUN2000-10KTL-M1` hardware (SN `TA2270137493`) using `scripts/test_optimizer_interleave.py`:
+- **`mid-frame` (`6000s` window)**: `6 frames + 2 interleaved meter reads completed in 10.34s (CRC OK, 2 optimizers across 20 units)` → **PASS**
+- **`boundary` (`600s` window)**: `1 frames + 2 interleaved meter reads completed in 5.51s (CRC OK, 2 optimizers across 2 units)` → **PASS** (interleaved FC `0x03` meter reads right after `StartFileUploadPDU` and right before `CompleteUploadPDU`)
 
-```bash
-.venv/bin/python scripts/test_optimizer_interleave.py \
-    --host <INVERTER_OR_SDONGLE_IP> --port 502 --unit-id 1 \
-    --username installer --password <PASSWORD>
-```
+### Step 2: Completed Changes
+1. **Priority-Filtered Lease Yielding (`scheduler.py`)**:
+   - Extended `ModbusLease.yield_if_higher_priority(max_waiter_priority=...)` and `ModbusPriorityScheduler._has_higher_priority_waiter(...)` to support filtering preemption by maximum waiter priority and returning `bool` indicating whether preemption occurred.
+2. **Preemptive FC `0x41` Optimizer Transfers with Automatic Fallback (`update_coordinator.py`)**:
+   - Updated `HuaweiSolarOptimizerUpdateCoordinator` to hold a `ModbusLease` (`LOW` priority) and execute `StartFileUploadPDU` → `N × UploadFileFramePDU` → `CompleteUploadPDU` while acquiring and releasing `device.update_lock` per individual PDU (strictly preserving `ModbusPriorityScheduler` → `device.update_lock` → `tmodbus` `_communication_lock`).
+   - Yields to waiting `HIGH`-priority power meter requests (`max_waiter_priority=ModbusPriority.HIGH`) after `StartFileUploadPDU` and after every `UploadFileFramePDU`, without letting `NORMAL`-priority polls interrupt an active FC `0x41` session.
+   - Supports `EMMADevice` system time (`EMMA_LOCAL_TIME`), `ensure_logged_in()`, and `PermissionDeniedError` retry via `device.get_latest_optimizer_history_data()`.
+   - Automatically falls back to atomic `device.get_latest_optimizer_history_data()` and latches interleaving off (`_interleave_supported = False`) if a preemption-interleaved transfer fails with a CRC/decode error or Modbus error (while preserving normal `UpdateFailed(retry_after=300)` handling for non-preempted decode errors).
+3. **Automated Tests (`tests/test_scheduler.py`, `tests/test_update_coordinator.py`)**:
+   - Added unit tests covering `max_waiter_priority` filtering and `bool` return values, `HIGH` meter preemption after `StartFileUploadPDU` and between `UploadFileFramePDU` frames, keeping `NORMAL` waiters out of active FC `0x41` sessions, automatic fallback + latching on preemption-induced CRC/`ServerDeviceBusyError` failures, and preserving interleaving on non-preempted `DecodeError`.
 
-The script performs a baseline optimizer download, then injects standard FC `0x03` power meter reads (`37100–37137`) every 2 frames mid-transfer and validates the final CRC-16 checksum and decoded optimizer records.
+---
 
-### Step 2: Implementation Path (Contingent on Test Results)
-- **If the interleave test PASSES (CRC valid, no `ServerDeviceBusyError` / session reset)**:
-  - Add frame-level preemption between `UploadFileFramePDU` frames while preserving single-connection safety:
-    - Either implement a frame-yielding helper in the integration that coordinates with `ModbusPriorityScheduler` between individual `UploadFileFramePDU` frames, or contribute native priority/yielding support upstream to `wlcrs/huawei-solar-lib` / `wlcrs/tmodbus`.
-  - Keep an automatic fallback to atomic optimizer downloads if a device/firmware returns an error or CRC mismatch during interleaved transfer.
-- **If the interleave test FAILS (inverter firmware aborts FC `0x41` session on interleaved FC `0x03` reads)**:
-  - Keep optimizer file transfers atomic (Stage 1 behavior) and optionally minimize impact by aligning optimizer reads right after a power meter tick or making the optimizer polling interval configurable.
+## Stage 3 (Planned) — Upstream Consolidation into `huawei-solar-lib` (and Optional `tmodbus`)
 
-### Optional Future Enhancements (Post-Stage 2)
+### Goal
+Replace the 3-layer lock stack (`ModbusPriorityScheduler` → `device.update_lock` → `tmodbus` `_communication_lock`) and eliminate ~500+ lines of Home Assistant workaround and duplication (`scheduler.py`, `split_register_chunks()`, and the mirrored FC `0x41` transfer loop in `update_coordinator.py`), leaving a minimal, upstream-ready Home Assistant integration diff.
+
+### Planned Changes Across Repositories
+
+1. **`wlcrs/huawei-solar-lib` (Primary)**
+   - **Priority lock & lease (`device/base.py`)**:
+     - Replace `HuaweiSolarDevice.update_lock` (`asyncio.Lock`) with `ModbusPriorityScheduler` (`ModbusPriority`: `HIGH`, `NORMAL`, `LOW`, starvation guard `DEFAULT_MAX_CONSECUTIVE_HIGH`, cancellation-safe handoff, `hold()` / `acquire()`, and `max_waiter_priority`-filtered `yield_if_higher_priority() -> bool`).
+   - **Preemptive register batching (`device/base.py`)**:
+     - Add `priority: ModbusPriority = ModbusPriority.NORMAL` to `batch_update()` and call `await lease.yield_if_higher_priority()` inside its existing chunking `while` loop (eliminating `split_register_chunks()` in HA).
+   - **Preemptive FC `0x41` file transfers (`modbus_client.py`, `device/base.py`, `device/sun2000.py`)**:
+     - Add `priority` support to `read_file()`, `get_file()`, and `get_latest_optimizer_history_data(..., priority=ModbusPriority.LOW)`.
+     - Yield to `HIGH` waiters (`max_waiter_priority=ModbusPriority.HIGH`) after `StartFileUploadPDU` and after each `UploadFileFramePDU`, keeping `EMMA_LOCAL_TIME`, `ensure_logged_in()`, `PermissionDeniedError` retry, CRC-16 validation, and per-device latched atomic fallback in one place.
+   - **Uniform priority coverage & lock ordering (`device/base.py`)**:
+     - Accept `priority` on `get()` / `set()` and ensure `login()` and `heartbeat()` participate cleanly in the same scheduler with zero lock inversion.
+   - **Upstream tests**:
+     - Port the scheduler, chunk preemption, FC `0x41` preemption, and atomic fallback unit tests into `huawei-solar-lib`.
+
+2. **`wlcrs/tmodbus` (Optional)**
+   - Not strictly required for Stage 3 (`huawei-solar-lib` alone provides the full HA simplification).
+   - Optional improvements if modifying `tmodbus` as well:
+     - Host the generic `PriorityLock` / `PriorityLease` primitive in `tmodbus` so `huawei-solar-lib` reuses it directly.
+     - Release `AsyncSmartTransport._communication_lock` between `tenacity` retry backoff sleeps in `async_smart.py` so a retrying `LOW`/`NORMAL` request does not block waiting `HIGH` power meter reads during backoff.
+
+3. **`wlcrs/huawei_solar` (Home Assistant Integration Cleanup)**
+   - Bump `huawei-solar` requirement in `manifest.json` (testing locally with an editable install of `huawei-solar-lib` first).
+   - Remove `scheduler.py` and `tests/test_scheduler.py`.
+   - Simplify `HuaweiSolarUpdateCoordinator._async_update_data()` to `await self.device.batch_update(list(register_names_set), priority=self.priority)` and `HuaweiSolarOptimizerUpdateCoordinator._async_update_data()` to `await self.device.get_latest_optimizer_history_data(priority=self.priority)`.
+   - Remove scheduler plumbing from `__init__.py`, `types.py`, `services.py`, `button.py`, `number.py`, `select.py`, and `switch.py`.
+   - Keep the Options Flow (`config_flow.py`, `const.py`, `strings.json`, `translations/en.json`) and coordinator priority configuration.
+
+### Verification Plan
+- Run the `huawei-solar-lib` (and optional `tmodbus`) unit test suite.
+- Run the HA integration test suite (`tests/test_update_coordinator.py`) against the editable `huawei-solar-lib` package.
+- Deploy to Home Assistant (using the `huawei-solar-deploy` skill) and verify `HIGH`-priority power meter polling cadence and preemption on live hardware logs.
+
+---
+
+### Optional Future Enhancements (Post-Stage 3)
 - Extend `HIGH`-priority power meter scheduling beyond `SUN2000Device` to:
   - Standalone `MeterDevice` connected via `SmartLoggerDevice`.
   - Split `EMMADevice` built-in/external energy meter registers into a dedicated `HIGH`-priority coordinator.

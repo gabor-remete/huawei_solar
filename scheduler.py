@@ -65,24 +65,42 @@ class ModbusLease:
         self._seq = seq
         self.held = True
 
-    async def yield_if_higher_priority(self) -> None:
+    async def yield_if_higher_priority(
+        self,
+        *,
+        max_waiter_priority: ModbusPriority | None = None,
+    ) -> bool:
         """Yield the Modbus slot if a strictly higher-priority waiter is queued.
 
-        If a higher-priority request is waiting, this task re-enqueues itself
-        with its original sequence number so it resumes ahead of later-arriving
-        same-priority and lower-priority tasks once the higher-priority request
-        finishes.
+        If a matching higher-priority request is waiting, this task re-enqueues
+        itself with its original sequence number so it resumes ahead of
+        later-arriving same-priority and lower-priority tasks once the
+        higher-priority request finishes. When `max_waiter_priority` is set, the
+        yielded lease resumes immediately after waiters at or above
+        `max_waiter_priority` finish (ahead of lower-priority waiters).
+
+        Returns True if the slot was yielded, False otherwise.
         """
         if not self.held:
             msg = "Cannot yield a ModbusLease that is not currently held"
             raise RuntimeError(msg)
 
-        if not self._scheduler._has_higher_priority_waiter(self._priority):
-            return
+        if not self._scheduler._has_higher_priority_waiter(
+            self._priority, max_waiter_priority=max_waiter_priority
+        ):
+            return False
+
+        requeue_priority = (
+            ModbusPriority(max_waiter_priority + 1)
+            if max_waiter_priority is not None
+            and max_waiter_priority + 1 < self._priority
+            else self._priority
+        )
 
         self.held = False
-        await self._scheduler._requeue_and_wait(self._priority, self._seq)
+        await self._scheduler._requeue_and_wait(requeue_priority, self._seq)
         self.held = True
+        return True
 
 
 class ModbusPriorityScheduler:
@@ -134,13 +152,23 @@ class ModbusPriorityScheduler:
             for w in self._waiters
         )
 
-    def _has_higher_priority_waiter(self, priority: ModbusPriority) -> bool:
+    def _has_higher_priority_waiter(
+        self,
+        priority: ModbusPriority,
+        *,
+        max_waiter_priority: ModbusPriority | None = None,
+    ) -> bool:
         """Return True if any live waiter with strictly higher priority is queued."""
         while self._waiters and (
             self._waiters[0].cancelled or self._waiters[0].future.done()
         ):
             heapq.heappop(self._waiters)
-        return bool(self._waiters and self._waiters[0].priority < priority)
+        if not self._waiters:
+            return False
+        top_priority = self._waiters[0].priority
+        return top_priority < priority and (
+            max_waiter_priority is None or top_priority <= max_waiter_priority
+        )
 
     def _pop_next_waiter(self) -> _Waiter | None:
         """Pop the next live waiter, enforcing starvation protection."""
